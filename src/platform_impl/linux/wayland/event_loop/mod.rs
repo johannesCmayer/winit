@@ -281,9 +281,23 @@ impl<T: 'static> EventLoop<T> {
             //
             // Checking for flush error is essential to perform an exit with error, since
             // once we have a protocol error, we could get stuck retrying...
-            if self.connection.flush().is_err() {
-                self.set_exit_code(1);
-                return;
+            //
+            // However, an `Io(WouldBlock)` is not fatal: libwayland documents
+            // EAGAIN/EWOULDBLOCK from the socket as recoverable back-pressure
+            // (kernel SO_SNDBUF full). The poll(POLLOUT) on the next loop
+            // iteration will drain the buffer and we can retry. Mirror the
+            // pattern used by Smithay/calloop-wayland-source's `flush_queue`.
+            match self.connection.flush() {
+                Ok(()) => {},
+                Err(sctk::reexports::client::backend::WaylandError::Io(e))
+                    if e.kind() == std::io::ErrorKind::WouldBlock =>
+                {
+                    // back-pressure: kernel send buffer full, retry next iteration
+                },
+                Err(_) => {
+                    self.set_exit_code(1);
+                    return;
+                },
             }
 
             if let Err(error) = self.loop_dispatch(timeout) {
